@@ -128,10 +128,99 @@ DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS = 4_000
 MAX_SYSTEM_PROMPT_SECTION_CHARS = 4_000
 MAX_SYSTEM_PROMPT_SECTIONS = 32
 MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS = 8_000
+# Sentinel budget: -1 = no cap on that axis (operator's explicit choice). 0 is NOT a sentinel —
+# it is ambiguous between "no limit" and "drop everything", so the resolver rejects it loudly.
+# Unlimited is still an informed choice: the render path warns when an uncapped section exceeds
+# the stock default (DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS), because anything larger than the
+# stock budget is charged on every request.
+_SECTION_BUDGET_UNLIMITED = -1
 _SYSTEM_PROMPT_SECTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 _SYSTEM_PROMPT_SECTION_HEADING_PREFIX = "## Plugin Context: "
 PLUGIN_SECTIONS_START = "<!-- hermes-plugin-sections:start -->"
 PLUGIN_SECTIONS_END = "<!-- hermes-plugin-sections:end -->"
+
+
+def _resolve_section_budget(key: str, default: int, *, minimum: int = 1) -> int:
+    """Read one ``plugins.system_prompt_section_*`` budget as an int ``>= minimum``.
+
+    Anything unusable (absent, non-integer) falls back to *default* with a warning:
+    a prompt budget typo must never silently starve every plugin's context, and it must never
+    raise inside the prompt-build path either. Read live per call — ``load_config_readonly()``
+    serves cache hits, so this is a stat + dict lookup, no memo of its own.
+
+    Sentinel: ``-1`` = unlimited (no cap on this axis). ``0`` is rejected loudly (ambiguous
+    between "no limit" and "drop everything") and falls back to *default* — use ``-1``.
+    Other values below *minimum* are clamped up to *minimum* with a warning.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+        plugins_cfg = (load_config_readonly() or {}).get("plugins")
+        if not isinstance(plugins_cfg, dict):
+            return default
+        raw = plugins_cfg.get(key)
+    except Exception:
+        return default
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        logger.warning("plugins.%s=%r is not an integer; using default %d", key, raw, default)
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        logger.warning("plugins.%s=%r is not an integer; using default %d", key, raw, default)
+        return default
+    if value == _SECTION_BUDGET_UNLIMITED:
+        return value
+    if value == 0:
+        logger.warning(
+            "plugins.%s=0 is ambiguous (\"no limit\" or \"drop everything\"); "
+            "use -1 for unlimited; using default %d", key, default)
+        return default
+    if value < minimum:
+        logger.warning("plugins.%s=%d is below the minimum %d; using %d", key, value, minimum, minimum)
+        return minimum
+    return value
+
+
+def resolve_system_prompt_section_max_chars() -> int:
+    """Effective per-section budget from ``plugins.system_prompt_section_max_chars``.
+
+    Layered under each section's registration ``max_chars`` (a plugin's own ceiling, capped at
+    ``MAX_SYSTEM_PROMPT_SECTION_CHARS``): whatever is smaller wins, so an operator can clamp
+    every plugin's prose without editing the plugins.
+    """
+    return _resolve_section_budget(
+        "system_prompt_section_max_chars", DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS)
+
+
+def resolve_system_prompt_section_max_sections() -> int:
+    """Effective section-count budget from ``plugins.system_prompt_section_max_sections``."""
+    return _resolve_section_budget("system_prompt_section_max_sections", MAX_SYSTEM_PROMPT_SECTIONS)
+
+
+def resolve_system_prompt_section_total_chars() -> int:
+    """Effective aggregate budget from ``plugins.system_prompt_section_total_chars``.
+
+    Sanity clamp (ported concept, #95908): the aggregate floors at the per-section budget —
+    ``max(total, per_section)`` — so a misconfigured total cannot make a section that its own
+    budget permits get starved by the sum check. The floor only applies when both values are
+    finite; an unlimited per-section budget (``-1``) leaves the aggregate exactly as configured
+    (an unlimited aggregate must stay an explicit choice, not a side effect).
+    """
+    total = _resolve_section_budget(
+        "system_prompt_section_total_chars", MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS)
+    per_section = resolve_system_prompt_section_max_chars()
+    if (
+        per_section != _SECTION_BUDGET_UNLIMITED
+        and total != _SECTION_BUDGET_UNLIMITED
+        and total < per_section
+    ):
+        logger.warning(
+            "plugins.system_prompt_section_total_chars=%d is below the per-section budget %d; "
+            "using %d so one permitted section always fits", total, per_section, per_section)
+        return per_section
+    return total
 
 
 def is_valid_system_prompt_section_id(value: Any) -> bool:
@@ -738,31 +827,67 @@ class PluginDispatchMixin:
     def render_system_prompt_sections(
         self, session_info: Mapping[str, Any]
     ) -> list[RenderedPluginSystemPromptSection]:
-        """Render all registered sections deterministically and fail open."""
+        """Render all registered sections deterministically and fail open.
+
+        Budgets come from ``plugins.system_prompt_section_*`` (resolved through the
+        ``hermes_cli.plugins`` facade, so a test or embedder patching the facade's resolver is
+        honoured). Every drop is logged AND recorded on the manager, so ``/plugins`` can show an
+        operator what never made it into the prompt instead of the sections vanishing silently.
+        """
         from agent.safe_worker_policy import safe_worker_enabled
+        from hermes_cli.plugins import (
+            resolve_system_prompt_section_max_chars,
+            resolve_system_prompt_section_max_sections,
+            resolve_system_prompt_section_total_chars,
+        )
 
         if safe_worker_enabled():
             return []
+        max_sections = resolve_system_prompt_section_max_sections()
+        section_budget = resolve_system_prompt_section_max_chars()
+        total_budget = resolve_system_prompt_section_total_chars()
         frozen_info = types.MappingProxyType(dict(session_info))
         rendered: list[RenderedPluginSystemPromptSection] = []
         total_chars = len(PLUGIN_SECTIONS_START) + len(PLUGIN_SECTIONS_END) + 2
         for _section_id, section in sorted(self._system_prompt_sections.items()):
-            if len(rendered) >= MAX_SYSTEM_PROMPT_SECTIONS:
+            if max_sections != _SECTION_BUDGET_UNLIMITED and len(rendered) >= max_sections:
                 logger.warning(
                     "Plugin system prompt section %s exceeded the section-count "
-                    "budget (%d) and was skipped", section.id, MAX_SYSTEM_PROMPT_SECTIONS)
+                    "budget (%d) and was skipped", section.id, max_sections)
+                self._record_system_prompt_section_drop(
+                    section, budget="sections", cap=max_sections, size=0)
                 continue
-            text = self._render_prompt_section_text(section, frozen_info)
+            text = self._render_prompt_section_text(
+                section, frozen_info,
+                record_drop=self._record_system_prompt_section_drop,
+                section_budget=section_budget)
             if text is None:
                 continue
+            if (
+                section_budget == _SECTION_BUDGET_UNLIMITED
+                and len(text) > DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS
+            ):
+                # Unlimited is a choice, but an informed one: a section larger than the stock
+                # default is charged on every request, so say so even though nothing is dropped.
+                logger.warning(
+                    "Plugin system prompt section %s (%s) is %d chars while the per-section "
+                    "budget is unlimited (-1) — the stock default caps sections at %d; "
+                    "unlimited charges this every request",
+                    section.id, section.plugin, len(text),
+                    DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS)
             rendered_chars = len(format_system_prompt_section(section.id, text))
             if rendered:
                 rendered_chars += 2  # canonical ``\n\n`` separator
-            if total_chars + rendered_chars > MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS:
+            if (
+                total_budget != _SECTION_BUDGET_UNLIMITED
+                and total_chars + rendered_chars > total_budget
+            ):
                 logger.warning(
                     "Plugin system prompt section %s (%s) exceeded the aggregate "
                     "session budget (%d chars) and was skipped", section.id, section.plugin,
-                    MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS)
+                    total_budget)
+                self._record_system_prompt_section_drop(
+                    section, budget="total_chars", cap=total_budget, size=len(text))
                 continue
             rendered.append(
                 RenderedPluginSystemPromptSection(
@@ -773,9 +898,28 @@ class PluginDispatchMixin:
                 section.plugin, section.position, len(text))
         return rendered
 
+    def _record_system_prompt_section_drop(
+        self, section: PluginSystemPromptSection, *, budget: str, cap: int, size: int
+    ) -> None:
+        """Record a section the budgets dropped, for operator visibility (``/plugins``).
+
+        Process-level and deduped by ``(plugin, section)``: the prompt renders every session (and
+        every compaction), so an undeduped list would grow without bound and re-warn forever
+        about a plugin that is simply too big.
+        """
+        key = (section.plugin, section.id)
+        if key in self._system_prompt_section_drop_keys:
+            return
+        self._system_prompt_section_drop_keys.add(key)
+        self._system_prompt_section_drops.append({
+            "plugin": section.plugin, "section": section.id, "chars": size,
+            "cap": cap, "budget": budget, "registered_max_chars": section.max_chars,
+        })
+
     @staticmethod
     def _render_prompt_section_text(
-        section: PluginSystemPromptSection, frozen_info: Mapping[str, Any]
+        section: PluginSystemPromptSection, frozen_info: Mapping[str, Any], *,
+        record_drop: Optional[Callable[..., None]] = None, section_budget: Optional[int] = None,
     ) -> Optional[str]:
         """Evaluate one section; return its stripped text or None (with a warning) when skipped."""
         def _skip(detail: str, *args: Any) -> None:
@@ -798,6 +942,22 @@ class PluginDispatchMixin:
             return None
         if len(text) > section.max_chars:
             _skip("exceeded max_chars (%d > %d) and was skipped", len(text), section.max_chars)
+            if record_drop is not None:
+                record_drop(section, budget="max_chars", cap=section.max_chars, size=len(text))
+            return None
+        # Operator budget: the plugins.system_prompt_section_max_chars cap, layered UNDER the
+        # plugin's own registration ceiling — the smaller of the two wins. The unlimited
+        # sentinel (-1) disables the operator cap on this axis (the plugin's own registration
+        # max_chars still applies above).
+        if (
+            section_budget is not None
+            and section_budget >= 0
+            and len(text) > section_budget
+        ):
+            _skip("exceeded the configured per-section budget (%d > %d) and was skipped",
+                  len(text), section_budget)
+            if record_drop is not None:
+                record_drop(section, budget="section_budget", cap=section_budget, size=len(text))
             return None
         return text
 

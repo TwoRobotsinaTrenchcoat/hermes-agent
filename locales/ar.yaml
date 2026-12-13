@@ -2446,6 +2446,7 @@ cli:
     count_noun_commands: "أوامر"
     bundled_more: "(+{count} مضمّنة — انظر: hermes plugins list)"
     enable_disable_hint: "التفعيل/التعطيل: hermes plugins enable/disable <name>"
+    sections_dropped: "⚠ تم إسقاط {count} من أقسام موجه الإضافة بسبب الميزانية: {sections} — ارفع plugins.system_prompt_section_max_chars / system_prompt_section_total_chars"
     system_error: "خطأ في نظام الإضافات: {error}"
   queue:
     usage: "الاستخدام: /queue <prompt> | /queue list | /queue edit N <prompt> | /queue rm N | /queue move FROM TO | /queue clear"

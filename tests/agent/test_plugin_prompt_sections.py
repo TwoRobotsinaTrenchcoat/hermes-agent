@@ -7,9 +7,21 @@ import subprocess
 import sys
 import textwrap
 
-from agent.system_prompt import build_system_prompt, invalidate_system_prompt
+from agent.system_prompt import (
+    _restore_plugin_prompt_sections,
+    build_system_prompt,
+    invalidate_system_prompt,
+)
 from hermes_cli import plugins
-from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+from hermes_cli.plugins import (
+    PLUGIN_SECTIONS_END,
+    PLUGIN_SECTIONS_START,
+    PluginContext,
+    PluginManager,
+    PluginManifest,
+    RenderedPluginSystemPromptSection,
+    format_system_prompt_sections,
+)
 from run_agent import AIAgent
 
 
@@ -210,3 +222,83 @@ def test_fresh_process_resume_restores_identical_full_prompt_without_callback(tm
     assert outputs[1]["rebuilt_equal"] is False
     assert outputs[1]["rebuilt_has_changed"] is True
     assert outputs[1]["calls_after_rebuild"] == 2
+
+
+# ── PART C: restore must survive the real production prompt tail ────────────────
+
+
+def _isolated_plugins_config(tmp_path, monkeypatch, **plugins_cfg) -> None:
+    """Point HERMES_HOME at a throwaway home whose config.yaml carries *plugins_cfg*."""
+    home = tmp_path / "hermes-home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(json.dumps({"plugins": plugins_cfg}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+
+def _prompt_with_section(tmp_path, monkeypatch, content: str) -> str:
+    """Build a REAL prompt (core's own assembler) carrying one plugin section."""
+    monkeypatch.setattr(
+        "agent.coding_context.build_coding_workspace_block",
+        lambda cwd=None: "Workspace (snapshot at session start):\n- Root: /pinned",
+    )
+    home = tmp_path / "prompt-home"
+    home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    manager = PluginManager()
+    _install_test_section(manager, content)
+    monkeypatch.setattr(plugins, "_plugin_manager", manager)
+    return build_system_prompt(_real_agent(session_id="restore-production-shape"))
+
+
+def test_restore_reads_sections_from_a_production_shaped_prompt(tmp_path, monkeypatch):
+    """PART C (#92774): the active-profile line rides between the section frame and the
+    'Conversation started:' anchor, so the old flush-tail demand returned () on EVERY real
+    prompt. Restore must recover the frozen bytes from the shape core actually builds."""
+    content = "restored rule bytes: do not edit the vault"
+    prompt = _prompt_with_section(tmp_path, monkeypatch, content)
+
+    start = prompt.rfind(PLUGIN_SECTIONS_START)
+    end = prompt.find(PLUGIN_SECTIONS_END, start)
+    assert start >= 0 and end > start
+    tail = prompt[end + len(PLUGIN_SECTIONS_END):]
+    # The production shape this fix targets: one line (the profile line) then the marker.
+    assert tail.startswith("\n\nActive Hermes profile:")
+    assert not tail.startswith("\n\nConversation started:")
+    assert "\n\nConversation started:" in tail
+
+    restored = _restore_plugin_prompt_sections(prompt)
+    assert [(s.id, s.content) for s in restored] == [("example.rules", content)]
+
+
+def test_restore_tolerates_one_interposed_line_but_not_two():
+    """Pattern-tolerant, not greedy: the canonical container plus ONE optional line."""
+    section = RenderedPluginSystemPromptSection(
+        id="example.rules", content="rules", position="after_memory", plugin="persisted-prompt")
+    frame = format_system_prompt_sections([section])
+    marker = "\n\nConversation started: Thursday, August 13, 2026 (EST, UTC-05:00)"
+
+    assert [s.id for s in _restore_plugin_prompt_sections(f"{frame}{marker}")] == ["example.rules"]
+    assert [s.id for s in _restore_plugin_prompt_sections(
+        f"{frame}\n\nActive Hermes profile: default. Paths live here.{marker}")] == ["example.rules"]
+    # Two arbitrary lines is not the canonical shape: stay conservative.
+    assert _restore_plugin_prompt_sections(f"{frame}\n\nextra\n\nmore{marker}") == ()
+
+
+def test_restore_cap_and_frame_follow_the_configured_per_section_budget(tmp_path, monkeypatch):
+    """A 12000-char section needs both the widened frame regex and the raised restore cap."""
+    big = "q" * 12_000
+    section = RenderedPluginSystemPromptSection(
+        id="example.big", content=big, position="after_memory", plugin="persisted-prompt")
+    prompt = (
+        f"prefix\n\n{format_system_prompt_sections([section])}"
+        "\n\nActive Hermes profile: default.\n\nConversation started: today\n"
+    )
+
+    # Stock caps: 12000 chars is both past the aggregate frame width and past the restore cap.
+    assert _restore_plugin_prompt_sections(prompt) == ()
+
+    _isolated_plugins_config(
+        tmp_path, monkeypatch, system_prompt_section_max_chars=24_000,
+        system_prompt_section_total_chars=64_000)
+    restored = _restore_plugin_prompt_sections(prompt)
+    assert [(s.id, len(s.content)) for s in restored] == [("example.big", 12_000)]

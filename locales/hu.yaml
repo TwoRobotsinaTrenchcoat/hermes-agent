@@ -2463,6 +2463,7 @@ cli:
     count_noun_commands: "parancs"
     bundled_more: "(+{count} beépített — lásd: hermes plugins list)"
     enable_disable_hint: "Be-/kikapcsolás: hermes plugins enable/disable <name>"
+    sections_dropped: "⚠ {count} plugin prompt szakasz kimaradt a keret miatt: {sections} — növeld: plugins.system_prompt_section_max_chars / system_prompt_section_total_chars"
     system_error: "Pluginrendszer-hiba: {error}"
   queue:
     usage: "Használat: /queue <prompt> | /queue list | /queue edit N <prompt> | /queue rm N | /queue move FROM TO | /queue clear"

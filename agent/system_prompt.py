@@ -33,9 +33,15 @@ from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
 _PLUGIN_SECTION_FRAME_RE = re.compile(
-    r"^## Plugin Context: (?P<id>[a-z0-9][a-z0-9._-]{0,127})\n<!-- hermes-plugin-section-chars:(?P<chars>[0-9]{1,4}) -->\n\n",
+    r"^## Plugin Context: (?P<id>[a-z0-9][a-z0-9._-]{0,127})\n<!-- hermes-plugin-section-chars:(?P<chars>[0-9]{1,9}) -->\n\n",
     re.MULTILINE,
 )
+# The persisted prompt continues past the section container with the rest of the volatile tier:
+# the active-profile line rides immediately after the sections (#826-829, so the stable prefix stays
+# identical across profiles), then the timestamp anchor. So the 'Conversation started:' marker is
+# ONE LINE further down than a bare flush tail — requiring it flush made restore return () on every
+# real prompt, which is why this tolerates exactly one optional line (#92774 PART C).
+_PLUGIN_SECTION_TAIL_RE = re.compile(r"\A\n\n(?:[^\n]+\n\n)?Conversation started:")
 _GATE_WORDS = {**dict.fromkeys(("true", "always", "yes", "on"), True), **dict.fromkeys(("false", "never", "no", "off"), False)}
 
 
@@ -149,19 +155,29 @@ def _restore_plugin_prompt_sections(prompt: str) -> tuple:
         MAX_SYSTEM_PROMPT_SECTION_CHARS, PLUGIN_SECTIONS_END, PLUGIN_SECTIONS_START,
         RenderedPluginSystemPromptSection, format_system_prompt_sections,
     )
+    # A configured per-section budget may exceed the stock ceiling; a section the operator
+    # deliberately allowed must still be recoverable on resume, so the restore cap follows the
+    # larger of the two (never the smaller — recoverability is the point).
+    section_cap = MAX_SYSTEM_PROMPT_SECTION_CHARS
+    try:
+        from hermes_cli.plugins import resolve_system_prompt_section_max_chars
+        section_cap = max(section_cap, int(resolve_system_prompt_section_max_chars()))
+    except Exception:
+        logger.debug("per-section prompt budget unavailable during restore; using the stock cap",
+                     exc_info=True)
     start = prompt.rfind(PLUGIN_SECTIONS_START)
     end = prompt.find(PLUGIN_SECTIONS_END, start + len(PLUGIN_SECTIONS_START)) if start >= 0 else -1
     if end < 0:
         return ()
     after_end = end + len(PLUGIN_SECTIONS_END)
-    if not prompt[after_end:].startswith("\n\nConversation started:"):
+    if not _PLUGIN_SECTION_TAIL_RE.match(prompt[after_end:]):
         return ()
     framed = prompt[start:after_end]
     restored = []
     for match in _PLUGIN_SECTION_FRAME_RE.finditer(framed):
         content_len = int(match.group("chars"))
         content = framed[match.end() : match.end() + content_len]
-        if content_len > MAX_SYSTEM_PROMPT_SECTION_CHARS or len(content) != content_len:
+        if content_len > section_cap or len(content) != content_len:
             continue
         restored.append(RenderedPluginSystemPromptSection(id=match.group("id"), content=content,
                                                           position="after_memory", plugin="persisted-prompt"))

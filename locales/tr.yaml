@@ -2446,6 +2446,7 @@ cli:
     count_noun_commands: "komut"
     bundled_more: "(+{count} dahili — bkz. hermes plugins list)"
     enable_disable_hint: "Etkinleştir/devre dışı bırak: hermes plugins enable/disable <name>"
+    sections_dropped: "⚠ {count} eklenti istem bölümü bütçe nedeniyle atlandı: {sections} — plugins.system_prompt_section_max_chars / system_prompt_section_total_chars değerlerini artırın"
     system_error: "Eklenti sistemi hatası: {error}"
   queue:
     usage: "Kullanım: /queue <prompt> | /queue list | /queue edit N <prompt> | /queue rm N | /queue move FROM TO | /queue clear"

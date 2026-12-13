@@ -1665,6 +1665,20 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Plugin update-check cadence, hours (gateway tick; 0 disables checks AND auto_apply below).
         # Updates found are applied by auto_apply; `hermes plugins update <name>` applies one now
         # (catalog and tracked git plugins, scan-gated by that same pipeline).
+        # Budgets for plugin system-prompt sections (register_system_prompt_section). They become
+        # high-trust prompt bytes charged every turn, so each render is bounded three ways:
+        # per-section chars, aggregate chars across all sections, and section count. A section that
+        # overruns a budget is DROPPED (logged, and reported by /plugins) rather than truncated, so
+        # half a rule can never enter the prompt. The aggregate floors at the per-section budget
+        # (max(total, per-section)) so a misconfigured total cannot starve a permitted section.
+        # Sentinel: -1 = no cap (unlimited; the render path still warns when a section exceeds
+        # the stock 4000-char default, because unlimited is paid every request). 0 is REJECTED
+        # at config load — it is ambiguous between "no limit" and "drop everything"; use -1
+        # for unlimited. A plugin's own registration max_chars still caps its section, so the
+        # smaller of the two wins.
+        "system_prompt_section_max_chars": 4000,
+        "system_prompt_section_total_chars": 8000,
+        "system_prompt_section_max_sections": 32,
         "auto_update_check_hours": 24,
         # Unattended apply, on by default (off: `hermes plugins auto-update off` / Desktop's Plugins
         # tab). Same scan/consent pipeline as the manual update; anything needing consent is skipped.

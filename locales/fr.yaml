@@ -2707,6 +2707,7 @@ cli:
     count_noun_commands: "commandes"
     bundled_more: "(+{count} intégrés — voir : hermes plugins list)"
     enable_disable_hint: "Activer/désactiver : hermes plugins enable/disable <name>"
+    sections_dropped: "⚠ {count} section(s) de prompt de plugin écartée(s) par le budget : {sections} — augmentez plugins.system_prompt_section_max_chars / system_prompt_section_total_chars"
     system_error: "Erreur du système de plugins : {error}"
   queue:
     usage: "Usage : /queue <prompt> | /queue list | /queue edit N <prompt> | /queue rm N | /queue move FROM TO | /queue clear"

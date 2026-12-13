@@ -307,6 +307,24 @@ class CLILoopsMixin:
             enabled = _get_enabled_set()
             disabled = _get_disabled_set()
 
+            def _report_dropped_sections() -> None:
+                """One warning line for prompt sections the budgets dropped this process.
+
+                Silent drops were the bug (#92774): a plugin's rules simply stopped reaching the
+                model with nothing said. Read from the manager, so it needs no gateway.
+                """
+                try:
+                    from hermes_cli.plugins import list_dropped_system_prompt_sections
+                    dropped = list_dropped_system_prompt_sections()
+                except Exception:
+                    return
+                if not dropped:
+                    return
+                names = ", ".join(
+                    f"{d['section']} ({d['plugin']}, {d['chars']}>{d['cap']} chars)"
+                    for d in sorted(dropped, key=lambda d: (str(d.get('plugin')), str(d.get('section')))))
+                print(f"  {t('cli.plugins.sections_dropped', count=len(dropped), sections=names)}")
+
             # `/plugins` is a quick glance: user plugins only, bundled ones summarized
             # on one line (full catalog behind `hermes plugins list`).
             user_entries = [e for e in entries if e[3] != "bundled"]
@@ -317,6 +335,7 @@ class CLILoopsMixin:
                 print(f"  {t('cli.plugins.drop_dir_hint', path=f'{display_hermes_home()}/plugins/')}")
                 if bundled_count:
                     print(f"  {t('cli.plugins.bundled_available', count=bundled_count)}")
+                _report_dropped_sections()
                 return
             from hermes_cli import gateway_plugin_commands
             loaded = gateway_plugin_commands.loaded(self)  # the gateway's; None off the gateway
@@ -340,6 +359,7 @@ class CLILoopsMixin:
             if bundled_count:
                 print(f"  {t('cli.plugins.bundled_more', count=bundled_count)}")
             print(f"  {t('cli.plugins.enable_disable_hint')}")
+            _report_dropped_sections()
         except Exception as e:
             print(t("cli.plugins.system_error", error=e))
 

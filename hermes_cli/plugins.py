@@ -59,6 +59,8 @@ from hermes_cli.plugins_dispatch import (
     _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE, PluginDispatchMixin, PluginSystemPromptSection,
     RenderedPluginSystemPromptSection, _EventSubscription, format_system_prompt_sections,
     is_valid_system_prompt_section_id, resolve_plugin_command_result,
+    resolve_system_prompt_section_max_chars, resolve_system_prompt_section_max_sections,
+    resolve_system_prompt_section_total_chars,
 )
 from hermes_cli.plugins_capability_ctx import PluginCapabilityCtxMixin
 from hermes_cli.plugins_ledger import PluginLedgerMixin, PluginRegistration
@@ -323,6 +325,11 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._cli_commands: dict[str, dict] = {}
         self._plugin_commands: dict[str, dict] = {}
         self._system_prompt_sections: dict[str, PluginSystemPromptSection] = {}
+        # Sections the config-driven budgets (per-section / aggregate / count) dropped, recorded
+        # process-wide and deduped by (plugin, section) so /plugins can report them across renders
+        # instead of them vanishing into the log.
+        self._system_prompt_section_drops: list[dict[str, Any]] = []
+        self._system_prompt_section_drop_keys: set[tuple[str, str]] = set()
         self._plugin_skills: dict[str, dict[str, Any]] = {}
         self._plugin_rpc_methods: dict[str, Callable] = {}  # "plugin.<plugin_id>.<name>" -> handler
         self._automation_blueprints: dict[str, Any] = {}  # "<plugin>:<key>" -> AutomationBlueprint
@@ -751,6 +758,16 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         """Back-compat alias for ``get_platform_handler_factories("telegram")``."""
         return self.get_platform_handler_factories("telegram")
 
+    def dropped_system_prompt_sections(self) -> list[dict[str, Any]]:
+        """Sections this manager dropped from the system prompt, process-wide and deduped.
+
+        Each entry: ``plugin``, ``section``, ``chars``, ``cap``, ``budget`` (which budget dropped
+        it: ``section_budget`` / ``total_chars`` / ``sections`` / ``max_chars``) and
+        ``registered_max_chars``. Kept across renders — a dropped section is a standing fact about
+        this profile's configuration, not a per-turn event.
+        """
+        return [dict(drop) for drop in self._system_prompt_section_drops]
+
     def list_plugins(self) -> list[dict[str, Any]]:
         """Return a list of info dicts for all discovered plugins."""
         return [
@@ -760,6 +777,10 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                 "source": p.manifest.source, "enabled": p.enabled, "tools": len(p.tools_registered),
                 "hooks": len(p.hooks_registered), "middleware": len(p.middleware_registered),
                 "commands": len(p.commands_registered), "error": p.error,
+                "dropped_sections": [
+                    drop for drop in self._system_prompt_section_drops
+                    if drop["plugin"] in (manifest_key(p.manifest), p.manifest.name)
+                ],
             } for _key, p in sorted(self._plugins.items())
         ]
 
@@ -1176,6 +1197,20 @@ async def ainvoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
 def render_system_prompt_sections(session_info: Mapping[str, Any]) -> list[RenderedPluginSystemPromptSection]:
     """Render plugin prompt sections after idempotent plugin discovery."""
     return _ensure_plugins_discovered().render_system_prompt_sections(session_info)
+
+
+def list_dropped_system_prompt_sections() -> list[dict[str, Any]]:
+    """Sections dropped by the prompt budgets, for operator-facing reporting (``/plugins``).
+
+    Discovery is deliberately NOT forced here: reporting what a loaded manager dropped must not
+    pay a plugin-discovery sweep on the ``/plugins`` path. A fresh manager that never rendered a
+    prompt simply answers ``[]``.
+    """
+    try:
+        return get_plugin_manager().dropped_system_prompt_sections()
+    except Exception:
+        logger.debug("could not report dropped prompt sections", exc_info=True)
+        return []
 
 
 def invoke_middleware(kind: str, **kwargs: Any) -> list[Any]:

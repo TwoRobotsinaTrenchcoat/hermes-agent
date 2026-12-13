@@ -2446,6 +2446,7 @@ cli:
     count_noun_commands: "個指令"
     bundled_more: "（另有 {count} 個內建外掛 — 請見：hermes plugins list）"
     enable_disable_hint: "啟用／停用：hermes plugins enable/disable <name>"
+    sections_dropped: "⚠ 有 {count} 個外掛提示段落因預算被丟棄：{sections} —— 請調高 plugins.system_prompt_section_max_chars / system_prompt_section_total_chars"
     system_error: "外掛系統錯誤：{error}"
   queue:
     usage: "用法：/queue <prompt> | /queue list | /queue edit N <prompt> | /queue rm N | /queue move FROM TO | /queue clear"

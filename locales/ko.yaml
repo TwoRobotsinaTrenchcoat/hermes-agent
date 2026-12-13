@@ -2446,6 +2446,7 @@ cli:
     count_noun_commands: "명령"
     bundled_more: "(+ 기본 제공 {count}개 — 확인: hermes plugins list)"
     enable_disable_hint: "활성화/비활성화: hermes plugins enable/disable <name>"
+    sections_dropped: "⚠ 프롬프트 예산으로 인해 플러그인 프롬프트 섹션 {count}개를 건너뛰었습니다: {sections} — plugins.system_prompt_section_max_chars / system_prompt_section_total_chars 값을 늘리세요"
     system_error: "플러그인 시스템 오류: {error}"
   queue:
     usage: "사용법: /queue <prompt> | /queue list | /queue edit N <prompt> | /queue rm N | /queue move FROM TO | /queue clear"

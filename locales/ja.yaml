@@ -2446,6 +2446,7 @@ cli:
     count_noun_commands: "コマンド"
     bundled_more: "（他に同梱 {count} 件 — 参照: hermes plugins list）"
     enable_disable_hint: "有効化/無効化: hermes plugins enable/disable <name>"
+    sections_dropped: "⚠ プロンプト予算により {count} 件のプラグインプロンプトセクションを破棄しました: {sections} — plugins.system_prompt_section_max_chars / system_prompt_section_total_chars を増やしてください"
     system_error: "プラグインシステムのエラー: {error}"
   queue:
     usage: "使い方: /queue <prompt> | /queue list | /queue edit N <prompt> | /queue rm N | /queue move FROM TO | /queue clear"

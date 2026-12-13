@@ -2446,6 +2446,7 @@ cli:
     count_noun_commands: "команд"
     bundled_more: "(+{count} встроенных — см.: hermes plugins list)"
     enable_disable_hint: "Включить/выключить: hermes plugins enable/disable <имя>"
+    sections_dropped: "⚠ {count} раздел(ов) промпта плагина отброшено из-за бюджета: {sections} — увеличьте plugins.system_prompt_section_max_chars / system_prompt_section_total_chars"
     system_error: "Ошибка системы плагинов: {error}"
   queue:
     usage: "Использование: /queue <промпт> | /queue list | /queue edit N <промпт> | /queue rm N | /queue move FROM TO | /queue clear"
